@@ -2,7 +2,7 @@
    Disisipkan ke halaman "Tim & anggota". Server memeriksa pemilik di /api/admin/*. */
 (function () {
   'use strict';
-  var A = { list: null, loading: false, err: '', email: '', role: 'member', busy: false };
+  var A = { list: null, loading: false, err: '', email: '', pw: '', role: 'member', busy: false };
   var ROLE = { owner: 'Pemilik', editor: 'Editor', member: 'Member' };
   var owner = null; // null = belum tahu, true/false setelah dicek
 
@@ -29,7 +29,8 @@
     var h = '<h2 class="sec-h">Akses login<small>siapa yang boleh membuka app ini</small></h2>' +
       '<div class="inv-form"><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<input class="input keepfocus" id="acc-email" type="email" placeholder="email@contoh.com" value="' + esc(A.email) + '" autocomplete="off" style="flex:2;min-width:200px" aria-label="Email yang diberi akses">' +
-      '<select class="input keepfocus" id="acc-role" style="flex:1;min-width:130px" aria-label="Peran"><option value="member"' + (A.role === 'member' ? ' selected' : '') + '>Member</option><option value="editor"' + (A.role === 'editor' ? ' selected' : '') + '>Editor</option></select></div>' +
+      '<select class="input keepfocus" id="acc-role" style="flex:1;min-width:130px" aria-label="Peran"><option value="member"' + (A.role === 'member' ? ' selected' : '') + '>Member</option><option value="editor"' + (A.role === 'editor' ? ' selected' : '') + '>Editor</option></select>' +
+      '<input class="input keepfocus" id="acc-pw" type="text" placeholder="Password (kosong = dibuatkan otomatis)" value="' + esc(A.pw) + '" autocomplete="off" style="flex:1 1 100%" aria-label="Password"></div>' +
       '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn-primary" data-acc="add"' + (A.busy ? ' disabled' : '') + '>+ Beri akses</button>' +
       '<span class="r-sub"><b>Member</b> bisa melihat dan mengerjakan task. <b>Editor</b> juga bisa mengatur tim, kolom, dan board. Berlaku langsung.</span></div></div>';
     if (A.err && !(A.list && A.list.length)) h += '<div class="banner" style="margin-top:12px">' + esc(A.err) + '</div>';
@@ -42,7 +43,7 @@
           '<button class="btn" data-acc="del" data-email="' + esc(u.email) + '" aria-label="Cabut akses ' + esc(u.email) + '">Cabut</button>';
       return '<div style="display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--line,#ececec)">' +
         '<span class="avatar lg">' + esc((u.email[0] || '?').toUpperCase()) + '</span>' +
-        '<div style="min-width:0;flex:1"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis">' + esc(u.email) + '</div><div class="r-sub">' + esc(ROLE[u.role] || u.role) + '</div></div>' +
+        '<div style="min-width:0;flex:1"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis">' + esc(u.email) + '</div><div class="r-sub">' + esc(ROLE[u.role] || u.role) + (u.pw ? ' · Password: <b style=\"user-select:all\">' + esc(u.pw) + '</b> <a href=\"#team\" data-acc=\"copy\" data-email=\"' + esc(u.email) + '\" data-pw=\"' + esc(u.pw) + '\">salin</a> <a href=\"#team\" data-acc=\"regen\" data-email=\"' + esc(u.email) + '\">ganti</a>' : '') + '</div></div>' +
         '<div style="display:flex;gap:6px;align-items:center;flex:none">' + act + '</div></div>';
     }).join('');
     return h;
@@ -80,7 +81,16 @@
     if (li && /Cloudflare/.test(li.textContent)) li.innerHTML = 'Beri akses login di bagian <b>Akses login</b> (pilih Member atau Editor).';
   }
 
-  function start() {
+  function logoutBtn() {
+  var t = document.querySelector('.topbar'); if (!t || document.getElementById('logout-btn')) return;
+  var b = document.createElement('button'); b.id = 'logout-btn'; b.className = 'btn'; b.textContent = 'Keluar';
+  b.setAttribute('aria-label', 'Keluar dari akun'); b.style.cssText = 'margin-left:8px;flex:none';
+  b.onclick = function () { if (confirm('Keluar dari akun ini?')) location.href = '/logout'; };
+  t.appendChild(b);
+}
+
+function start() {
+  logoutBtn();
     var v = document.getElementById('view'); if (!v) return;
     new MutationObserver(mount).observe(v, { childList: true });
     window.addEventListener('hashchange', function () { setTimeout(mount, 50); });
@@ -93,14 +103,22 @@
       var em = String(A.email || '').trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { toast('Tulis email yang benar dulu, mis. nama@gmail.com.'); return; }
       A.busy = true; paint();
-      api('/users', { email: em, role: A.role }).then(function (j) { A.email = ''; done(j); toast(em + ' sekarang bisa login.'); }, fail);
-    } else if (b.dataset.acc === 'del') {
+      api('/users', { email: em, role: A.role, password: A.pw }).then(function (j) { A.email = ''; A.pw = ''; done(j); toast(em + ' sekarang bisa login.'); }, fail);
+    } else if (b.dataset.acc === 'copy') {
+    e.preventDefault();
+    var line = b.dataset.email + ' / ' + b.dataset.pw;
+    if (navigator.clipboard) navigator.clipboard.writeText(line).then(function () { toast('Email dan password disalin.'); }, function () { toast(line); }); else toast(line);
+  } else if (b.dataset.acc === 'regen') {
+    e.preventDefault();
+    var u0 = (A.list || []).filter(function (q) { return q.email === b.dataset.email; })[0];
+    api('/users', { email: b.dataset.email, role: u0 ? u0.role : 'member', regen: true }).then(function (j) { done(j); toast('Password baru dibuat.'); }, fail);
+  } else if (b.dataset.acc === 'del') {
       var x = b.dataset.email;
       if (!confirm('Cabut akses login ' + x + '? Orangnya langsung tidak bisa membuka app.')) return;
       api('/users/delete', { email: x }).then(function (j) { done(j); toast('Akses dicabut.'); }, fail);
     }
   });
-  document.addEventListener('input', function (e) { if (e.target.id === 'acc-email') A.email = e.target.value; });
+  document.addEventListener('input', function (e) { if (e.target.id === 'acc-email') A.email = e.target.value; if (e.target.id === 'acc-pw') A.pw = e.target.value; });
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (t.id === 'acc-role') { A.role = t.value === 'editor' ? 'editor' : 'member'; return; }
