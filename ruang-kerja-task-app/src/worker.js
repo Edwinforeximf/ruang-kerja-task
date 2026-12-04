@@ -1,3 +1,4 @@
+import { handlePwa } from './pwa.js';
 /* Ruang Kerja Task - Cloudflare Worker
    - Menyajikan file statis (public/) lewat binding ASSETS.
    - API di /api/*: login email + password, data disimpan di Google Sheets
@@ -203,6 +204,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const p = url.pathname;
+    const pw = handlePwa(p);
+    if (pw) return pw;
     if (p === '/api/login' && request.method === 'POST') return doLogin(request, env);
     if (p === '/logout') return new Response(null, { status: 302, headers: { location: '/login', 'set-cookie': COOKIE + '=; Path=/; HttpOnly; Secure; Max-Age=0' } });
     if (p === '/login') return new Response(LOGIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
