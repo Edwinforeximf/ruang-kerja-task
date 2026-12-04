@@ -1,6 +1,6 @@
 /* Ruang Kerja Task - Cloudflare Worker
    - Menyajikan file statis (public/) lewat binding ASSETS.
-   - API di /api/*: login lewat Cloudflare Access, data disimpan di Google Sheets
+   - API di /api/*: login email + password, data disimpan di Google Sheets
      melalui Google Apps Script (apps-script/Code.gs). */
 
 const COLLS = ['tasks', 'projects', 'options', 'members', 'requests', 'columns', 'comments', 'meta', 'invites', 'notifs', 'profiles'];
@@ -11,70 +11,84 @@ const MAX_BODY = 300 * 1024;
 const MAX_OPS = 60;
 
 let memo = { t: 0, v: -1, data: null };
-let jwksMemo = { t: 0, keys: null };
 
 const J = (obj, status) => new Response(JSON.stringify(obj), {
   status: status || 200,
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
 });
 
-/* ---------- Identitas (Cloudflare Access) ---------- */
-const b64uBytes = (s) => {
-  s = s.replace(/-/g, '+').replace(/_/g, '/');
-  while (s.length % 4) s += '=';
-  const bin = atob(s), out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-};
-const b64uJson = (s) => JSON.parse(new TextDecoder().decode(b64uBytes(s)));
-
-async function getJwks(env) {
-  if (jwksMemo.keys && Date.now() - jwksMemo.t < 3600e3) return jwksMemo.keys;
-  const r = await fetch('https://' + env.ACCESS_TEAM_DOMAIN + '/cdn-cgi/access/certs');
-  if (!r.ok) throw new Error('jwks');
-  jwksMemo = { t: Date.now(), keys: (await r.json()).keys || [] };
-  return jwksMemo.keys;
-}
-
-async function emailFromAccess(request, env) {
-  const token = request.headers.get('Cf-Access-Jwt-Assertion');
-  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const header = b64uJson(parts[0]), payload = b64uJson(parts[1]);
-    if (!payload.exp || payload.exp < Date.now() / 1000) return null;
-    if (payload.iss !== 'https://' + env.ACCESS_TEAM_DOMAIN) return null;
-    const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-    if (aud.indexOf(env.ACCESS_AUD) < 0) return null;
-    const jwk = (await getJwks(env)).find((k) => k.kid === header.kid);
-    if (!jwk) return null;
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-    const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64uBytes(parts[2]), new TextEncoder().encode(parts[0] + '.' + parts[1]));
-    return ok && payload.email ? String(payload.email).toLowerCase() : null;
-  } catch (e) { return null; }
-}
+/* ---------- Identitas (login email + password, cookie bertanda tangan) ---------- */
+const COOKIE = 'rkt_session';
+const SESSION_DAYS = 14;
+const enc = new TextEncoder();
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 async function sha256Hex(s) {
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  const d = await crypto.subtle.digest('SHA-256', enc.encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const list = (s) => String(s || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+const same = async (a, b) => (await sha256Hex('x' + a)) === (await sha256Hex('x' + b));
+
+async function hmac(env, msg) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64u(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
+}
+async function makeCookie(env, email) {
+  const body = b64u(enc.encode(JSON.stringify({ e: email, x: Date.now() + SESSION_DAYS * 864e5 })));
+  return COOKIE + '=' + body + '.' + (await hmac(env, body)) + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + SESSION_DAYS * 86400;
+}
+async function emailFromCookie(request, env) {
+  if (!env.SESSION_SECRET) return null;
+  const m = (request.headers.get('cookie') || '').match(new RegExp('(?:^|; )' + COOKIE + '=([^;]+)'));
+  if (!m) return null;
+  const parts = m[1].split('.');
+  if (parts.length !== 2 || !(await same(await hmac(env, parts[0]), parts[1]))) return null;
+  try {
+    const p = JSON.parse(atob(parts[0].replace(/-/g, '+').replace(/_/g, '/')));
+    return p.x > Date.now() ? String(p.e).toLowerCase() : null;
+  } catch (e) { return null; }
+}
+const roleOf = (env, email) => {
+  const owner = email === String(env.OWNER_EMAIL || '').trim().toLowerCase();
+  if (owner) return 'owner';
+  if (list(env.EDITOR_EMAILS).indexOf(email) >= 0) return 'editor';
+  if (list(env.MEMBER_EMAILS).indexOf(email) >= 0) return 'member';
+  return null;
+};
 
 async function getUser(request, env) {
   let email = null;
   const host = new URL(request.url).hostname;
   if (env.DEV_EMAIL && (host === 'localhost' || host === '127.0.0.1')) email = String(env.DEV_EMAIL).toLowerCase();
-  else email = await emailFromAccess(request, env);
+  else email = await emailFromCookie(request, env);
   if (!email) return null;
-  const isOwner = email === String(env.OWNER_EMAIL || '').trim().toLowerCase();
+  const role = roleOf(env, email);
+  if (!role) return null;
+  const isOwner = role === 'owner';
   return {
     id: 'u' + (await sha256Hex(email)).slice(0, 20),
     email: email,
     isOwner: isOwner,
-    canEdit: isOwner || list(env.EDITOR_EMAILS).indexOf(email) >= 0
+    canEdit: isOwner || role === 'editor'
   };
 }
+
+async function doLogin(request, env) {
+  let b = {};
+  try { b = await request.json(); } catch (e) { /* kosong */ }
+  const email = String(b.email || '').trim().toLowerCase();
+  const pw = String(b.password || '');
+  const role = roleOf(env, email);
+  const need = role === 'owner' ? env.OWNER_PASSWORD : env.TEAM_PASSWORD;
+  await new Promise((r) => setTimeout(r, 400));
+  if (!env.SESSION_SECRET || !role || !need || !(await same(pw, need))) return J({ error: 'Email atau password salah' }, 401);
+  const r = J({ ok: true });
+  r.headers.append('set-cookie', await makeCookie(env, email));
+  return r;
+}
+
+const LOGIN_HTML = '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Masuk - Ruang Kerja Task</title><style>body{font-family:system-ui,sans-serif;background:#f7f7f5;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 16px #0001;width:min(340px,90vw)}h1{font-size:20px;margin:0 0 16px}input,button{width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:8px;font-size:15px}input{border:1px solid #ccc}button{background:#111;color:#fff;border:0;cursor:pointer}p{color:#c0392b;font-size:14px;min-height:18px;margin:4px 0}</style></head><body><form id="f"><h1>Ruang Kerja Task</h1><input id="e" type="email" placeholder="Email" autocomplete="username" required><input id="p" type="password" placeholder="Password" autocomplete="current-password" required><p id="m"></p><button>Masuk</button></form><script>document.getElementById("f").onsubmit=function(ev){ev.preventDefault();var m=document.getElementById("m");m.textContent="";fetch("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:document.getElementById("e").value,password:document.getElementById("p").value})}).then(function(r){if(r.ok)location.href="/";else m.textContent="Email atau password salah"}).catch(function(){m.textContent="Gagal terhubung"})}</script></body></html>';
 
 /* ---------- Apps Script (Google Sheets) ---------- */
 async function script(env, payload) {
@@ -131,7 +145,7 @@ function allowed(op, me) {
 /* ---------- Rute API ---------- */
 async function handleApi(request, env, url) {
   const me = await getUser(request, env);
-  if (!me) return J({ error: 'Belum login atau Cloudflare Access belum dikonfigurasi' }, 401);
+  if (!me) return J({ error: 'Belum login' }, 401);
   const path = url.pathname;
 
   try {
@@ -188,7 +202,12 @@ async function handleApi(request, env, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) return handleApi(request, env, url);
+    const p = url.pathname;
+    if (p === '/api/login' && request.method === 'POST') return doLogin(request, env);
+    if (p === '/logout') return new Response(null, { status: 302, headers: { location: '/login', 'set-cookie': COOKIE + '=; Path=/; HttpOnly; Secure; Max-Age=0' } });
+    if (p === '/login') return new Response(LOGIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    if (p.startsWith('/api/')) return handleApi(request, env, url);
+    if (!(await getUser(request, env))) return new Response(null, { status: 302, headers: { location: '/login' } });
     return env.ASSETS.fetch(request);
   }
 };
