@@ -1,0 +1,111 @@
+/* Dashboard admin (khusus pemilik): kelola email yang boleh login.
+   Disisipkan ke halaman "Tim & anggota". Server memeriksa pemilik di /api/admin/*. */
+(function () {
+  'use strict';
+  var A = { list: null, loading: false, err: '', email: '', role: 'member', busy: false };
+  var ROLE = { owner: 'Pemilik', editor: 'Editor', member: 'Member' };
+  var owner = null; // null = belum tahu, true/false setelah dicek
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function toast(msg) {
+    var el = document.getElementById('toast'); if (!el) return;
+    el.textContent = msg; el.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(function () { el.hidden = true; }, 3800);
+  }
+  function api(path, body) {
+    var o = { credentials: 'same-origin', cache: 'no-store' };
+    if (body) { o.method = 'POST'; o.headers = { 'content-type': 'application/json' }; o.body = JSON.stringify(body); }
+    return fetch('/api/admin' + path, o).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+        return j;
+      });
+    });
+  }
+  function done(j) { A.list = j.users || []; A.busy = false; A.loading = false; A.err = ''; paint(); }
+  function fail(e) { A.busy = false; A.loading = false; A.err = String((e && e.message) || e); paint(); toast(A.err); }
+
+  function html() {
+    var h = '<h2 class="sec-h">Akses login<small>siapa yang boleh membuka app ini</small></h2>' +
+      '<div class="inv-form"><div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<input class="input keepfocus" id="acc-email" type="email" placeholder="email@contoh.com" value="' + esc(A.email) + '" autocomplete="off" style="flex:2;min-width:200px" aria-label="Email yang diberi akses">' +
+      '<select class="input keepfocus" id="acc-role" style="flex:1;min-width:130px" aria-label="Peran"><option value="member"' + (A.role === 'member' ? ' selected' : '') + '>Member</option><option value="editor"' + (A.role === 'editor' ? ' selected' : '') + '>Editor</option></select></div>' +
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn-primary" data-acc="add"' + (A.busy ? ' disabled' : '') + '>+ Beri akses</button>' +
+      '<span class="r-sub"><b>Member</b> bisa melihat dan mengerjakan task. <b>Editor</b> juga bisa mengatur tim, kolom, dan board. Berlaku langsung.</span></div></div>';
+    if (A.err && !(A.list && A.list.length)) h += '<div class="banner" style="margin-top:12px">' + esc(A.err) + '</div>';
+    if (A.list === null) return h + '<div class="empty-line">Memuat daftar…</div>';
+    h += A.list.map(function (u) {
+      var fixed = u.source === 'env';
+      var act = fixed
+        ? '<span class="r-sub" style="text-align:right;max-width:110px">' + (u.role === 'owner' ? '' : 'Diatur di Cloudflare') + '</span>'
+        : '<select class="input" data-acc-role="' + esc(u.email) + '" style="width:110px" aria-label="Peran ' + esc(u.email) + '"><option value="member"' + (u.role === 'member' ? ' selected' : '') + '>Member</option><option value="editor"' + (u.role === 'editor' ? ' selected' : '') + '>Editor</option></select>' +
+          '<button class="btn" data-acc="del" data-email="' + esc(u.email) + '" aria-label="Cabut akses ' + esc(u.email) + '">Cabut</button>';
+      return '<div style="display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--line,#ececec)">' +
+        '<span class="avatar lg">' + esc((u.email[0] || '?').toUpperCase()) + '</span>' +
+        '<div style="min-width:0;flex:1"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis">' + esc(u.email) + '</div><div class="r-sub">' + esc(ROLE[u.role] || u.role) + '</div></div>' +
+        '<div style="display:flex;gap:6px;align-items:center;flex:none">' + act + '</div></div>';
+    }).join('');
+    return h;
+  }
+
+  function root() { return document.getElementById('acc-root'); }
+  function paint() { var r = root(); if (r) r.innerHTML = html(); }
+
+  function load() {
+    if (A.loading) return;
+    A.loading = true;
+    api('/users').then(function (j) { owner = true; done(j); }, function (e) {
+      A.loading = false;
+      if (e.status === 403 || e.status === 401) { owner = false; return; }
+      owner = true; A.list = A.list || []; A.err = String(e.message || e); paint();
+    });
+  }
+
+  function mount() {
+    if (location.hash !== '#team') return;
+    var v = document.getElementById('view'); if (!v) return;
+    var sum = v.querySelector('.team-sum');
+    if (!sum) return;
+    if (owner === false) return;
+    if (owner === null && A.list === null) { load(); }
+    if (owner !== true) return;
+    if (root()) return;
+    var d = document.createElement('div'); d.id = 'acc-root'; d.innerHTML = html();
+    sum.insertAdjacentElement('afterend', d);
+    // teks lama yang menyebut Cloudflare Access
+    var hint = null;
+    v.querySelectorAll('.inv-form .r-sub').forEach(function (x) { if (!d.contains(x) && /Cloudflare/.test(x.textContent)) hint = x; });
+    if (hint) hint.textContent = 'Beri juga akses login di bagian Akses login di atas. Saat mereka login, undangan dikenali dan diterima otomatis dengan tim ini.';
+    var li = v.querySelector('.howto li');
+    if (li && /Cloudflare/.test(li.textContent)) li.innerHTML = 'Beri akses login di bagian <b>Akses login</b> (pilih Member atau Editor).';
+  }
+
+  function start() {
+    var v = document.getElementById('view'); if (!v) return;
+    new MutationObserver(mount).observe(v, { childList: true });
+    window.addEventListener('hashchange', function () { setTimeout(mount, 50); });
+    mount();
+  }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-acc]'); if (!b || !root() || !root().contains(b)) return;
+    if (b.dataset.acc === 'add') {
+      var em = String(A.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { toast('Tulis email yang benar dulu, mis. nama@gmail.com.'); return; }
+      A.busy = true; paint();
+      api('/users', { email: em, role: A.role }).then(function (j) { A.email = ''; done(j); toast(em + ' sekarang bisa login.'); }, fail);
+    } else if (b.dataset.acc === 'del') {
+      var x = b.dataset.email;
+      if (!confirm('Cabut akses login ' + x + '? Orangnya langsung tidak bisa membuka app.')) return;
+      api('/users/delete', { email: x }).then(function (j) { done(j); toast('Akses dicabut.'); }, fail);
+    }
+  });
+  document.addEventListener('input', function (e) { if (e.target.id === 'acc-email') A.email = e.target.value; });
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.id === 'acc-role') { A.role = t.value === 'editor' ? 'editor' : 'member'; return; }
+    if (t.dataset && t.dataset.accRole) api('/users', { email: t.dataset.accRole, role: t.value }).then(function (j) { done(j); toast('Peran diubah.'); }, fail);
+  });
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
