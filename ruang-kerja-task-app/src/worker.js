@@ -58,13 +58,32 @@ const roleOf = (env, email) => {
   return null;
 };
 
+/* Akses login yang diatur owner dari dashboard admin: disimpan di tab profiles
+   dengan id 'acc:<email>' (tidak dikirim ke browser anggota). */
+const ACC = 'acc:';
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function accessMap(data) {
+  const m = {};
+  const pr = (data && data.profiles) || {};
+  Object.keys(pr).forEach((id) => {
+    const d = pr[id];
+    if (id.indexOf(ACC) === 0 && d && d.email) m[String(d.email).toLowerCase()] = d.role === 'editor' ? 'editor' : 'member';
+  });
+  return m;
+}
+async function roleFor(env, email) {
+  const r = roleOf(env, email);
+  if (r) return r;
+  try { return accessMap((await getData(env, false)).data)[email] || null; } catch (e) { return null; }
+}
+
 async function getUser(request, env) {
   let email = null;
   const host = new URL(request.url).hostname;
   if (env.DEV_EMAIL && (host === 'localhost' || host === '127.0.0.1')) email = String(env.DEV_EMAIL).toLowerCase();
   else email = await emailFromCookie(request, env);
   if (!email) return null;
-  const role = roleOf(env, email);
+  const role = await roleFor(env, email);
   if (!role) return null;
   const isOwner = role === 'owner';
   return {
@@ -80,7 +99,7 @@ async function doLogin(request, env) {
   try { b = await request.json(); } catch (e) { /* kosong */ }
   const email = String(b.email || '').trim().toLowerCase();
   const pw = String(b.password || '');
-  const role = roleOf(env, email);
+  const role = await roleFor(env, email);
   const need = role === 'owner' ? env.OWNER_PASSWORD : env.TEAM_PASSWORD;
   await new Promise((r) => setTimeout(r, 400));
   if (!env.SESSION_SECRET || !role || !need || !(await same(pw, need))) return J({ error: 'Email atau password salah' }, 401);
@@ -123,6 +142,7 @@ function viewFor(data, me) {
     out[coll] = o;
   };
   pick('notifs', (d) => d && d.to === me.id);
+  pick('profiles', (d, id) => id.indexOf(ACC) !== 0);
   if (!me.canEdit) {
     pick('requests', (d, id) => id === me.id);
     pick('invites', (d) => d && String(d.email || '').toLowerCase() === me.email);
@@ -141,6 +161,22 @@ function allowed(op, me) {
   if (op.c === 'requests') return op.id === me.id;
   if (op.c === 'options' && op.op === 'set' && op.data.group === 'team') return false;
   return true;
+}
+
+async function adminList(env) {
+  const d = await getData(env, true);
+  const out = [];
+  const seen = {};
+  const add = (email, role, source, at) => { if (!email || seen[email]) return; seen[email] = 1; out.push({ email: email, role: role, source: source, at: at || 0 }); };
+  add(String(env.OWNER_EMAIL || '').trim().toLowerCase(), 'owner', 'env');
+  list(env.EDITOR_EMAILS).forEach((e) => add(e, 'editor', 'env'));
+  list(env.MEMBER_EMAILS).forEach((e) => add(e, 'member', 'env'));
+  const pr = d.data.profiles || {};
+  Object.keys(pr).forEach((id) => {
+    const x = pr[id];
+    if (id.indexOf(ACC) === 0 && x && x.email) add(String(x.email).toLowerCase(), x.role === 'editor' ? 'editor' : 'member', 'sheet', x.at);
+  });
+  return { users: out };
 }
 
 /* ---------- Rute API ---------- */
@@ -171,7 +207,7 @@ async function handleApi(request, env, url) {
 
     if (path === '/api/profiles' && request.method === 'GET') {
       const d = await getData(env, false);
-      const ids = String(url.searchParams.get('ids') || '').split(',').filter(Boolean).slice(0, 200);
+      const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => x && x.indexOf(ACC) !== 0).slice(0, 200);
       const out = {};
       ids.forEach((id) => {
         const p = (d.data.profiles || {})[id];
@@ -192,6 +228,28 @@ async function handleApi(request, env, url) {
       const r = await script(env, { action: 'write', ops: clean });
       memo.t = 0;
       return J({ ok: true, v: r.v });
+    }
+
+    if (path.indexOf('/api/admin/') === 0) {
+      if (!me.isOwner) return J({ error: 'Hanya pemilik' }, 403);
+      if (path === '/api/admin/users' && request.method === 'GET') return J(await adminList(env));
+      if (request.method === 'POST' && (path === '/api/admin/users' || path === '/api/admin/users/delete')) {
+        let b = {};
+        try { b = JSON.parse(await request.text()); } catch (e) { return J({ error: 'JSON tidak valid' }, 400); }
+        const email = String(b.email || '').trim().toLowerCase();
+        if (!EMAIL_RE.test(email) || email.length > 120) return J({ error: 'Email tidak valid' }, 400);
+        if (roleOf(env, email)) return J({ error: 'Email ini diatur di Cloudflare (pemilik atau daftar bawaan).' }, 400);
+        if (path === '/api/admin/users') {
+          const role = b.role === 'editor' ? 'editor' : 'member';
+          const cur = accessMap((await getData(env, true)).data);
+          if (!cur[email] && Object.keys(cur).length >= 200) return J({ error: 'Maksimal 200 email' }, 400);
+          await script(env, { action: 'write', ops: [{ c: 'profiles', id: ACC + email, op: 'set', data: { email: email, role: role, at: Date.now(), by: me.email } }] });
+        } else {
+          await script(env, { action: 'write', ops: [{ c: 'profiles', id: ACC + email, op: 'delete' }] });
+        }
+        memo.t = 0;
+        return J(await adminList(env));
+      }
     }
 
     return J({ error: 'Tidak ditemukan' }, 404);
