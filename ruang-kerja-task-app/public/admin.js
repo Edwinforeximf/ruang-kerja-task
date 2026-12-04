@@ -89,8 +89,14 @@
   t.appendChild(b);
 }
 
+function rename() {
+  var n = document.querySelector('#side .ws-name'); if (n && n.textContent === 'Ruang Kerja') n.textContent = 'QuickPro Marketing Task';
+  if (/Ruang Kerja Task/.test(document.title)) document.title = document.title.replace('Ruang Kerja Task', 'QuickPro Marketing Task');
+}
+
 function start() {
   logoutBtn();
+  rename(); new MutationObserver(rename).observe(document.body, { childList: true, subtree: true });
     var v = document.getElementById('view'); if (!v) return;
     new MutationObserver(mount).observe(v, { childList: true });
     window.addEventListener('hashchange', function () { setTimeout(mount, 50); });
