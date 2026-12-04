@@ -71,6 +71,16 @@ function accessMap(data) {
   });
   return m;
 }
+function genPw() {
+  const A = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  let o = '';
+  for (let i = 0; i < 12; i++) o += A[b[i] % A.length];
+  return o;
+}
+async function accEntry(env, email) {
+  try { const x = ((await getData(env, false)).data.profiles || {})[ACC + email]; return x && x.email ? x : null; } catch (e) { return null; }
+}
 async function roleFor(env, email) {
   const r = roleOf(env, email);
   if (r) return r;
@@ -100,7 +110,8 @@ async function doLogin(request, env) {
   const email = String(b.email || '').trim().toLowerCase();
   const pw = String(b.password || '');
   const role = await roleFor(env, email);
-  const need = role === 'owner' ? env.OWNER_PASSWORD : env.TEAM_PASSWORD;
+  let need = role === 'owner' ? env.OWNER_PASSWORD : env.TEAM_PASSWORD;
+  if (role && !roleOf(env, email)) { const ent = await accEntry(env, email); if (ent && ent.pw) need = ent.pw; }
   await new Promise((r) => setTimeout(r, 400));
   if (!env.SESSION_SECRET || !role || !need || !(await same(pw, need))) return J({ error: 'Email atau password salah' }, 401);
   const r = J({ ok: true });
@@ -167,14 +178,14 @@ async function adminList(env) {
   const d = await getData(env, true);
   const out = [];
   const seen = {};
-  const add = (email, role, source, at) => { if (!email || seen[email]) return; seen[email] = 1; out.push({ email: email, role: role, source: source, at: at || 0 }); };
+  const add = (email, role, source, at, pw) => { if (!email || seen[email]) return; seen[email] = 1; out.push({ email: email, role: role, source: source, at: at || 0, pw: pw || '' }); };
   add(String(env.OWNER_EMAIL || '').trim().toLowerCase(), 'owner', 'env');
   list(env.EDITOR_EMAILS).forEach((e) => add(e, 'editor', 'env'));
   list(env.MEMBER_EMAILS).forEach((e) => add(e, 'member', 'env'));
   const pr = d.data.profiles || {};
   Object.keys(pr).forEach((id) => {
     const x = pr[id];
-    if (id.indexOf(ACC) === 0 && x && x.email) add(String(x.email).toLowerCase(), x.role === 'editor' ? 'editor' : 'member', 'sheet', x.at);
+    if (id.indexOf(ACC) === 0 && x && x.email) add(String(x.email).toLowerCase(), x.role === 'editor' ? 'editor' : 'member', 'sheet', x.at, x.pw);
   });
   return { users: out };
 }
@@ -243,7 +254,12 @@ async function handleApi(request, env, url) {
           const role = b.role === 'editor' ? 'editor' : 'member';
           const cur = accessMap((await getData(env, true)).data);
           if (!cur[email] && Object.keys(cur).length >= 200) return J({ error: 'Maksimal 200 email' }, 400);
-          await script(env, { action: 'write', ops: [{ c: 'profiles', id: ACC + email, op: 'set', data: { email: email, role: role, at: Date.now(), by: me.email } }] });
+          const old = (await getData(env, true)).data.profiles || {};
+          const prev = old[ACC + email] || {};
+          let pw = String(b.password || '').trim();
+          if (pw && pw.length < 6) return J({ error: 'Password minimal 6 karakter' }, 400);
+          if (!pw) pw = (b.regen || !prev.pw) ? genPw() : prev.pw;
+          await script(env, { action: 'write', ops: [{ c: 'profiles', id: ACC + email, op: 'set', data: { email: email, role: role, pw: pw, at: prev.at || Date.now(), by: me.email } }] });
         } else {
           await script(env, { action: 'write', ops: [{ c: 'profiles', id: ACC + email, op: 'delete' }] });
         }
