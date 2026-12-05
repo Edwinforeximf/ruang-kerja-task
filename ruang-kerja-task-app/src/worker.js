@@ -1,4 +1,5 @@
 import { handlePwa } from './pwa.js';
+import { pushApi, pushNotify, pushSw } from './push.js';
 /* QuickPro Marketing Task - Cloudflare Worker
    - Menyajikan file statis (public/) lewat binding ASSETS.
    - API di /api/*: login email + password, data disimpan di Google Sheets
@@ -153,7 +154,7 @@ function viewFor(data, me) {
     out[coll] = o;
   };
   pick('notifs', (d) => d && d.to === me.id);
-  pick('profiles', (d, id) => id.indexOf(ACC) !== 0);
+  pick('profiles', (d, id) => id.indexOf(ACC) !== 0 && id.indexOf('push:') !== 0 && id.indexOf('sys:') !== 0);
   if (!me.canEdit) {
     pick('requests', (d, id) => id === me.id);
     pick('invites', (d) => d && String(d.email || '').toLowerCase() === me.email);
@@ -191,7 +192,8 @@ async function adminList(env) {
 }
 
 /* ---------- Rute API ---------- */
-async function handleApi(request, env, url) {
+const HELP = { J, script, getData, resetMemo: () => { memo.t = 0; } };
+async function handleApi(request, env, url, ctx) {
   const me = await getUser(request, env);
   if (!me) return J({ error: 'Belum login' }, 401);
   const path = url.pathname;
@@ -209,6 +211,7 @@ async function handleApi(request, env, url) {
       return J({ id: me.id, name: prof.name || '', avatarUrl: '', isOwner: me.isOwner, canEdit: me.canEdit, email: me.email, canWrite: true });
     }
 
+    if (path.indexOf('/api/push/') === 0) return pushApi(path, request, me, env, HELP);
     if (path === '/api/data' && request.method === 'GET') {
       const d = await getData(env, false);
       const since = Number(url.searchParams.get('v'));
@@ -218,7 +221,7 @@ async function handleApi(request, env, url) {
 
     if (path === '/api/profiles' && request.method === 'GET') {
       const d = await getData(env, false);
-      const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => x && x.indexOf(ACC) !== 0).slice(0, 200);
+      const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => x && x.indexOf(ACC) !== 0 && x.indexOf('push:') !== 0 && x.indexOf('sys:') !== 0).slice(0, 200);
       const out = {};
       ids.forEach((id) => {
         const p = (d.data.profiles || {})[id];
@@ -238,6 +241,7 @@ async function handleApi(request, env, url) {
       const clean = ops.map((o) => ({ c: o.c, id: o.id, op: o.op, data: o.data }));
       const r = await script(env, { action: 'write', ops: clean });
       memo.t = 0;
+      if (ctx && ctx.waitUntil) ctx.waitUntil(pushNotify(clean, me, env, HELP).catch(() => {}));
       return J({ ok: true, v: r.v });
     }
 
@@ -275,15 +279,15 @@ async function handleApi(request, env, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
-    const pw = handlePwa(p);
+    const pw = pushSw(p) || handlePwa(p);
     if (pw) return pw;
     if (p === '/api/login' && request.method === 'POST') return doLogin(request, env);
     if (p === '/logout') return new Response(null, { status: 302, headers: { location: '/login', 'set-cookie': COOKIE + '=; Path=/; HttpOnly; Secure; Max-Age=0' } });
     if (p === '/login') return new Response(LOGIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
-    if (p.startsWith('/api/')) return handleApi(request, env, url);
+    if (p.startsWith('/api/')) return handleApi(request, env, url, ctx);
     if (!(await getUser(request, env))) return new Response(null, { status: 302, headers: { location: '/login' } });
     return env.ASSETS.fetch(request);
   }
