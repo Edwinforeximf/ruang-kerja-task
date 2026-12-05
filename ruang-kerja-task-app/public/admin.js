@@ -2,7 +2,7 @@
    Disisipkan ke halaman "Tim & anggota". Server memeriksa pemilik di /api/admin/*. */
 (function () {
   'use strict';
-  var A = { last: [], list: null, loading: false, err: '', email: '', pw: '', role: 'member', busy: false };
+  var A = { chips: [], teams: [], last: [], list: null, loading: false, err: '', email: '', pw: '', role: 'member', busy: false };
   var ROLE = { owner: 'Pemilik', editor: 'Editor', member: 'Member' };
   var owner = null; // null = belum tahu, true/false setelah dicek
 
@@ -28,10 +28,12 @@
   function html() {
     var h = '<h2 class="sec-h">Akses login<small>siapa yang boleh membuka app ini</small></h2>' +
       '<div class="inv-form"><textarea class="input keepfocus" id="acc-email" rows="3" placeholder="Tempel email di sini (boleh banyak, pisah dengan enter atau koma)" autocomplete="off" style="width:100%" aria-label="Email yang diberi akses">' + esc(A.email) + '</textarea>' +
-      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><select class="input keepfocus" id="acc-role" style="width:130px" aria-label="Peran"><option value="member"' + (A.role === 'member' ? ' selected' : '') + '>Member</option><option value="editor"' + (A.role === 'editor' ? ' selected' : '') + '>Editor</option></select>' +
+      (A.chips.length ? '<div class="r-sub" style="margin-top:6px">Masuk tim mana?</div><div class="chips">' + A.chips.map(function (c) { var on = A.teams.indexOf(c.id) >= 0; return '<button type="button" class="chip-tog c-' + esc(c.color) + (on ? ' on' : '') + '" data-acc="team" data-oid="' + esc(c.id) + '" aria-pressed="' + on + '">' + esc(c.label) + '</button>'; }).join('') + '</div>' : '') +
+      '<div class="r-sub" style="margin-top:6px">Sebagai apa?</div>' +
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><select class="input keepfocus" id="acc-role" style="width:210px" aria-label="Peran"><option value="member"' + (A.role === 'member' ? ' selected' : '') + '>Member (mengerjakan task)</option><option value="editor"' + (A.role === 'editor' ? ' selected' : '') + '>Editor (juga atur tim)</option></select>' +
       '<button class="btn-primary" data-acc="add"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Memproses…' : '+ Beri akses') + '</button>' +
       (A.last && A.last.length ? '<button class="btn" data-acc="copyall">Salin pesan untuk ' + A.last.length + ' orang</button>' : '') + '</div>' +
-      '<span class="r-sub">Password dibuat otomatis. Member mengerjakan task; Editor juga mengatur tim dan board.</span></div>';
+      '<span class="r-sub">Password dibuat otomatis. Tim dan peran bisa diubah nanti.</span></div>';
     if (A.err && !(A.list && A.list.length)) h += '<div class="banner" style="margin-top:12px">' + esc(A.err) + '</div>';
     if (A.list === null) return h + '<div class="empty-line">Memuat daftar…</div>';
     h += A.list.map(function (u) {
@@ -70,6 +72,10 @@
     if (owner === null && A.list === null) { load(); }
     if (owner !== true) return;
     if (root()) return;
+    A.chips = [].slice.call(v.querySelectorAll('[data-act="inv-role"]')).map(function (b) { var m = /c-([\w-]+)/.exec(b.className); return { id: b.dataset.oid, label: b.textContent.trim(), color: m ? m[1] : 'gray' }; });
+    A.teams = A.teams.filter(function (id) { return A.chips.some(function (c) { return c.id === id; }); });
+    var old = v.querySelector('#inv-email'); old = old && old.closest('.inv-form');
+    if (old) { old.style.display = 'none'; var oh = old.previousElementSibling; if (oh && /sec-h/.test(oh.className)) oh.style.display = 'none'; }
     var d = document.createElement('div'); d.id = 'acc-root'; d.innerHTML = html();
     sum.insertAdjacentElement('afterend', d);
     // teks lama yang menyebut Cloudflare Access
@@ -109,12 +115,15 @@ function start() {
       if (!ems.length) { toast('Tempel minimal satu email yang benar, mis. nama@gmail.com.'); return; }
       A.busy = true; paint();
       var ok = [], bad = [], chain = Promise.resolve(null);
-      ems.forEach(function (em) { chain = chain.then(function () { return api('/users', { email: em, role: A.role }).then(function (j) { ok.push(em); return j; }, function (er) { bad.push(em + ' (' + er.message + ')'); return null; }); }); });
+      var tm = A.teams.slice(), inviteKey = function (e) { return e.replace(/[^a-z0-9_.~:@+-]/g, '_').slice(0, 190); };
+      ems.forEach(function (em) { chain = chain.then(function () { return api('/users', { email: em, role: A.role }).then(function (j) { ok.push(em); return fetch('/api/write', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [{ c: 'invites', id: inviteKey(em), op: 'set', data: { email: em, name: '', roles: tm, by: '', at: Date.now() } }] }) }).then(function () { return j; }, function () { return j; }); }, function (er) { bad.push(em + ' (' + er.message + ')'); return null; }); }); });
       chain.then(function () { return api('/users'); }).then(function (j) {
         A.last = (j.users || []).filter(function (u) { return ok.indexOf(u.email) >= 0 && u.pw; });
-        A.email = bad.length ? bad.join('\n') : ''; done(j);
+        A.email = bad.length ? bad.join('\n') : ''; A.teams = []; done(j);
         toast(ok.length + ' email diberi akses.' + (bad.length ? ' Gagal: ' + bad.length + '.' : ''));
       }, fail);
+    } else if (b.dataset.acc === 'team') {
+      var k = b.dataset.oid, ix = A.teams.indexOf(k); if (ix >= 0) A.teams.splice(ix, 1); else A.teams.push(k); paint();
     } else if (b.dataset.acc === 'copyall') {
       var msg = (A.last || []).map(function (u) { return 'Akses QuickPro Marketing Task\nLink: ' + location.origin + '\nEmail: ' + u.email + '\nPassword: ' + u.pw; }).join('\n\n');
       if (navigator.clipboard) navigator.clipboard.writeText(msg).then(function () { toast('Pesan disalin. Tinggal tempel ke WhatsApp.'); }, function () { toast(msg); }); else toast(msg);
