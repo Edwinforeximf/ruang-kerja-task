@@ -35,13 +35,13 @@
   }
 
   function button() {
-    var t = document.querySelector('.topbar'); if (!t) return null;
+    if (!document.body) return null;
     var b = document.getElementById('push-btn');
     if (b) return b;
-    b = document.createElement('button'); b.id = 'push-btn'; b.className = 'btn'; b.textContent = '🔔 Aktifkan notifikasi';
-    b.style.cssText = 'margin-left:8px;flex:none'; b.setAttribute('aria-label', 'Aktifkan notifikasi');
-    var out = document.getElementById('logout-btn');
-    if (out) t.insertBefore(b, out); else t.appendChild(b);
+    b = document.createElement('button'); b.id = 'push-btn'; b.textContent = '🔔 Aktifkan notifikasi';
+    b.style.cssText = 'position:fixed;left:10px;bottom:34px;z-index:9998;padding:9px 14px;border-radius:20px;background:#6b8cff;color:#fff;border:0;font:600 14px system-ui;box-shadow:0 2px 10px #0006';
+    b.setAttribute('aria-label', 'Aktifkan notifikasi');
+    document.body.appendChild(b);
     b.onclick = function () {
       if (!supported) { toast('Di iPhone: ketuk Bagikan lalu Tambah ke Layar Utama, buka dari ikon itu, lalu tekan tombol ini lagi.'); return; }
       b.disabled = true;
