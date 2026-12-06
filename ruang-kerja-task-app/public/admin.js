@@ -56,10 +56,10 @@
   function load() {
     if (A.loading) return;
     A.loading = true;
-    api('/users').then(function (j) { owner = true; done(j); }, function (e) {
+    api('/users').then(function (j) { owner = true; done(j); mount(); }, function (e) {
       A.loading = false;
       if (e.status === 403 || e.status === 401) { owner = false; return; }
-      owner = true; A.list = A.list || []; A.err = String(e.message || e); paint();
+      owner = true; A.list = A.list || []; A.err = String(e.message || e); mount(); paint();
     });
   }
 
